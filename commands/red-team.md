@@ -1,5 +1,5 @@
 ---
-description: "Attack a functional specification with parallel adversarial lens agents before /speckit.plan locks in architecture. Aggregates findings and walks the maintainer through resolution into one of four categories."
+description: "Attack a functional specification with parallel adversarial lens agents before /speckit.plan locks in architecture. Aggregates findings and settles them as two lists (technical fixes and owner decisions), each resolved into one of four categories."
 # No MCP tools required — this command dispatches sub-agents via the host AI
 # agent's built-in primitives (e.g., Claude Code's Agent tool).
 ---
@@ -48,9 +48,9 @@ You **MUST** consider the user input before proceeding (if not empty).
 
 ## Outline
 
-Goal: Run an adversarial review of a functional spec using project-configured lenses. Produce a structured findings report at `specs/<feature-id>/red-team-findings-<YYYY-MM-DD>[-NN].md`; walk the maintainer through per-finding resolution. Do NOT auto-apply spec changes. Complementary to `/speckit.clarify` (correctness) and `/speckit.analyze` (consistency) — the red team is the adversarial layer.
+Goal: Run an adversarial review of a functional spec using project-configured lenses. Produce a structured findings report at `specs/<feature-id>/red-team-findings-<YYYY-MM-DD>[-NN].md`; settle the findings as two lists (§7). Do NOT auto-apply spec changes. Complementary to `/speckit.clarify` (correctness) and `/speckit.analyze` (consistency) — the red team is the adversarial layer.
 
-**Schema references**: the lens catalog (`.specify/extensions/red-team/red-team-lenses.yml`) is scaffolded by `specify extension add red-team` from `config-template.yml` shipped with this extension. Customise it for your project's domain; minimal required shape is documented inline in §2 preconditions below. The findings-report format is enumerated in §6.5.
+**Schema references**: the lens catalog (`.specify/extensions/red-team/red-team-config.yml`) is created at install from the shipped `config-template.yml`. Customise it for your project's domain; minimal required shape is documented inline in §2 preconditions below. The findings-report format is enumerated in §6.5.
 
 ### Usage
 
@@ -75,9 +75,9 @@ If `$ARGUMENTS` is empty OR the target spec path is missing, print the fenced Us
 Before dispatching any adversary, verify in order. Fail fast on the first failure.
 
 1. **Target spec exists**. Resolve the given path relative to repo root. If not found, print: `ERROR: target spec not found at <path>` and STOP.
-2. **Lens catalog exists** at `<repo-root>/.specify/extensions/red-team/red-team-lenses.yml`. If not found, print the error below and STOP:
+2. **Lens catalog exists** at `<repo-root>/.specify/extensions/red-team/red-team-config.yml`. If it is not there, use `red-team-lenses.yml` in the same directory (the name used before v1.1.0). If neither exists, print the error below and STOP:
    ```
-   ERROR: no lens catalog at .specify/extensions/red-team/red-team-lenses.yml
+   ERROR: no lens catalog at .specify/extensions/red-team/red-team-config.yml
    Minimal required shape:
      version: v1
      lenses:
@@ -91,7 +91,7 @@ Before dispatching any adversary, verify in order. Fail fast on the first failur
          finding_bound: <integer, default 5>       # optional
    Define at least 1 lens covering each trigger category your project cares about.
    ```
-3. **Lens catalog parses**. Read the YAML. If parse fails, print: `ERROR: .specify/extensions/red-team/red-team-lenses.yml failed to parse: <error>` and STOP.
+3. **Lens catalog parses**. Read the YAML. If parse fails, print: `ERROR: .specify/extensions/red-team/red-team-config.yml failed to parse: <error>` and STOP.
 4. **Catalog non-empty**. If top-level `lenses` list is missing or empty, print: `ERROR: lens catalog has no lenses defined` and STOP.
 5. **Each lens entry has required fields**: `name`, `description`, `core_questions`, `trigger_match`. Entries missing any of these are skipped with a warning — session proceeds on the remainder. If ALL entries are malformed, fail the catalog check.
 6. **Trigger vocabulary is valid and every gate-demandable category is covered** (hard check — this is config-load validation, run BEFORE any trigger matching, including `--lenses` runs):
@@ -162,7 +162,7 @@ Resolve each name against the catalog. Unknown names produce a warning and are d
 
      *(CI / batch runs MUST pass `--yes` to auto-accept the proposed default; running without `--yes` in a non-interactive context will stall waiting for input. This keeps the behavior simple: interactivity is determined by whether `--yes` was passed, not by detecting the terminal.)*
 
-Write the final `selected_lenses` list. Validate 3 ≤ `len(selected_lenses)` ≤ 5 (unless `selection_method == expanded`). If below 3, warn the maintainer that lens diversity is weak — offer to abort.
+Write the final `selected_lenses` list. Validate 3 ≤ `len(selected_lenses)` ≤ 5 (unless `selection_method == expanded`). If below 3, warn the maintainer that lens diversity is weak and offer to abort; with `--yes`, warn, note it in the session metadata and continue.
 
 ## 5. Parallel adversary dispatch
 
@@ -188,8 +188,10 @@ and STOP.
    - The target spec file path (the agent reads it directly).
    - Supporting context paths (if the target is a graduated spec, automatically include its SpecKit working directory — `specs/<feature-id>/plan.md`, `tasks.md`, `contracts/` — if present).
    - Instruction: return ≤`finding_bound` findings ranked by severity (CRITICAL > HIGH > MEDIUM > LOW), each with: location in the spec (section or FR ref), 1-4 sentence finding description, 1-2 sentence suggested resolution.
+   - Instruction: every CRITICAL or HIGH finding also carries **failure cases** — the concrete ways the harm can happen, at most 5 per finding, each written as *when* (the exact situation) and *must* (the one right result). Where the spec sends, pays, publishes or changes something in several steps, cover: the step repeated, the step half finished, and the step whose result never came back. MEDIUM and LOW findings carry none.
    - Output format: strict JSON or fenced-code markdown table so aggregation is deterministic.
 3. **Dispatch all adversary agents in a single parallel batch** using the host agent's sub-agent / task-dispatch primitive (e.g., Claude Code's Agent tool). All calls go in the same tool-use message so they run concurrently.
+   - **The attackers must be separate agents.** The agent that wrote or edited the target spec does not attack it. If the host has no sub-agent primitive, run the lenses in this session, but record `Attacked by: the author` (below) — never present an author's own pass as an independent one.
 4. **Record per-lens start/end times** for wall-clock tracking. Project-level success criteria SHOULD target under 30 minutes for a mid-sized functional spec (roughly 500 lines, 4–6 user stories, 20–30 FRs). Larger specs warrant a proportionally larger budget.
 
 ## 6. Findings aggregation
@@ -203,6 +205,7 @@ Collect the responses from all dispatched agents.
    - `location`: section or FR reference in the target spec.
    - `description`: the finding.
    - `suggested_resolution`: adversary's proposed fix.
+   - `failure_cases`: for CRITICAL and HIGH, the when/must pairs from §5, numbered `FC-01`, `FC-02`… across the session.
    - `status`: blank (filled in §7).
 2. **Enforce per-lens finding bound**. For each lens, retain only the top `finding_bound` findings by severity (default 5 per catalog). Drop the rest. Record dropped count in session metadata.
 3. **Detect and handle lens failures**. If an agent returned no findings, returned an error, or the response could not be parsed:
@@ -211,19 +214,24 @@ Collect the responses from all dispatched agents.
    - Flag the failed lens as a candidate for `--lenses <name>` re-run after refinement.
 4. **Build the aggregated findings table** in markdown. Group by lens; within each lens sub-order by severity descending.
 5. **Write the initial report file** at `specs/<feature-id>/red-team-findings-<YYYY-MM-DD>[-NN].md` with:
-   - Header block (session ID, target, date, maintainer, lenses, selection method, supporting context, wall-clock)
+   - Header block (session ID, target, date, maintainer, `**Attacked by**: separate agents` or `**Attacked by**: the author`, lenses, selection method, supporting context, wall-clock)
    - §1 Session Summary: placeholder for maintainer to fill post-review.
    - §2 Findings table: fully populated.
-   - §3 Resolutions Log: empty stubs per finding ID.
+   - §3 Resolutions Log: one stub per finding ID with its group (technical or owner decision, filled in §7), category and downstream_ref.
    - §4 Validation Decision: include ONLY if this is a designated dogfood session (a first-run validation of the protocol against a real project spec; the target spec for a given project is declared in that project's constitution or extension-adoption docs).
-   - §5 Session metadata YAML block per the session-record schema.
+   - §5 Session metadata YAML block: `report_format: 2`, `session_id`, `target`, `date`, matched triggers, lenses, selection method, lens failures, dropped findings, counts by severity, and `unresolved: <number of findings>`. Write `unresolved` now, not at the end: it is what stops an unfinished report from passing the gate.
+   - `## 6. Failure Cases`: one row per case — `| Case | Finding | When | Must | Test |`. The Test column stays empty until the code exists. When two lenses describe the same situation, keep one row and name every finding it covers. If there are no CRITICAL or HIGH findings, write "None: no CRITICAL or HIGH findings."
 6. **Announce completion**: print summary (count by lens, count by severity, path to report) and transition to §7.
 
 ## 7. Resolution flow
 
 ### ⚠️ HARD-AND-FAST RULE — Historical SpecKit records are NEVER modified
 
-**Before editing any file during resolution, classify it using this decision procedure. No exceptions.**
+**Before editing any file during resolution, classify it using this decision procedure.** The only exception is a path the project itself lists under `editable_paths` in its lens catalog.
+
+Some projects keep `specs/<feature-id>/spec.md` as their live spec and have no graduated docs tree. Such a project lists it (for example `editable_paths: ["specs/*/spec.md"]`), and a listed path is then treated as a forward-facing canonical spec everywhere in this section. With no `editable_paths`, the table applies as written. `99_Archive/*` can never be listed.
+
+If the project has no graduated docs tree and lists no `editable_paths`, no fix has anywhere to land. Say so before asking about any finding, and offer to add the target spec to `editable_paths`; add it only if the maintainer agrees.
 
 | Path pattern | Category | Editable during resolution? |
 |---|---|---|
@@ -250,23 +258,42 @@ Collect the responses from all dispatched agents.
 - **out-of-scope** — cross-reference a different forward-facing spec that owns the concern, OR
 - **accepted-risk** — record the risk on the forward-facing spec's `## Accepted Risks` section and move on.
 
-**Before applying ANY edit, the skill MUST check the target path against this table and refuse (with a clear error message pointing the maintainer at this section) if the target is a historical SpecKit working record.** If the maintainer insists the edit is necessary, the skill redirects them: "The fix belongs in the forward-facing equivalent. Which graduated canonical doc should land this change?"
+**Before applying ANY edit, the skill MUST check the target path against this table and refuse (with a clear error message pointing the maintainer at this section) if the target is a historical SpecKit working record that `editable_paths` does not list.** If the maintainer insists the edit is necessary, the skill redirects them: "The fix belongs in the forward-facing equivalent. Which graduated canonical doc should land this change?"
 
-### Finding-by-finding walk
+### Sort the findings first
 
-Walk the maintainer through each finding. For each finding in the table (group by lens, severity descending):
+Put every finding in one of two groups before asking anyone anything:
 
-1. **Display the finding**: ID, lens, severity, location, description, suggested resolution.
-2. **Ask for resolution category**: one of —
-   - **spec-fix** — edit the **forward-facing canonical** spec. Before proposing any edit, apply the Editable-File classification above. If the suggested resolution references a historical SpecKit working record, redirect the edit to the corresponding forward-facing location and announce this redirect to the maintainer. Prompt the maintainer for a specific diff or description. Record a `downstream_ref` (commit SHA after the maintainer applies + commits, OR a line-ranged description if deferred). The `downstream_ref` MUST reference a forward-facing path.
+- **Owner decision** — the answer is a choice only the person responsible for the product can make. It is one when the fix changes who may see or do something; moves or commits money; changes what leaves the organisation; touches a legal or regulatory duty; accepts a CRITICAL or HIGH risk; or changes what the feature does for its users.
+- **Technical** — there is a right answer and the product behaves as the spec already intends once it is applied.
+
+If only part of a finding is a choice, ask the owner that part and put the rest in the technical list. If it is not clear which group a finding belongs to, it is an owner decision.
+
+Before asking, merge failure cases that still describe the same situation, so each situation gets one test. Then write both lists into §3 of the report, above the stubs: every technical finding with its proposed edit, and every owner question with its options and recommendation. An interrupted session can then be finished later from the report alone.
+
+Then settle them in two passes, not one by one:
+
+1. **Technical findings — one list.** Show each with its proposed resolution category and edit. Whoever is running the session confirms the list once and may move any item to the owner's group. Nothing is applied before that.
+2. **Owner decisions — one short numbered list.** Merge findings that share one answer. Each entry says in plain words what could go wrong, gives two or three options with what each gives up, and marks a recommended one. The owner can answer the whole list in one line. Record the answer in the owner's own words next to its question in §3. Never record a recommendation as an answer.
+
+Tell the owner how many technical findings were settled without them, and that the list is in §3 of the report.
+
+### Recording each resolution
+
+For each finding, once its group has been answered:
+
+1. **Show the finding in its list** with ID, lens, severity, location, description, suggested resolution and group.
+2. **Record its resolution category**: one of —
+   - **spec-fix** — edit the **forward-facing canonical** spec. Before proposing any edit, apply the Editable-File classification above. If the suggested resolution references a historical SpecKit working record, redirect the edit to the corresponding forward-facing location and announce this redirect to the maintainer. Prompt the maintainer for a specific diff or description. Record a `downstream_ref`: the file and section edited, plus the commit SHA if it has been committed, or a line-ranged description if deferred. The `downstream_ref` MUST reference a forward-facing path.
    - **new-OQ** — route to the target spec's `## Open Questions` section. The "target spec" here is the forward-facing canonical doc, not the SpecKit working record. Prompt for owner name + what it blocks. Compose the OQ entry and offer to insert it; maintainer confirms. Record assigned OQ ID (format `OQ-<feature-id>-<NN>`) as `downstream_ref`.
    - **accepted-risk** — route to the target spec's `## Accepted Risks` section on the forward-facing canonical doc. Prompt for rationale; auto-detect `[regulatory-review]` tag candidates by scanning the finding description for regulated-domain signals (money path, regulatory path, compliance-critical guarantees, disclosure surfaces — as defined by the project's constitution). Offer to insert the AR entry with the next sequential `AR-NNN`. Record AR ID as `downstream_ref`. If tagged, add a reminder about the project's governance-confirmation requirement.
    - **out-of-scope** — finding belongs to a different spec, or the fix belongs in a forward-facing doc that does not yet exist (in which case create a placeholder `specs/<next-feature-id>/README.md` and cross-reference it). Prompt for the owning spec path. Record the cross-reference in the resolution log only; do not edit the other spec.
 3. **`/speckit.analyze` cross-reference rule**: for each finding, detect overlap with `/speckit.analyze` output if a recent analyze report is present in the feature directory. If overlap is detected, ASK the maintainer: "This finding appears to overlap with analyze finding <ref>. Cross-reference instead of duplicating? (yes/no)". If yes, record as `resolution.downstream_ref: analyze:<ref>` and SKIP creating a new OQ/AR entry — the analyze finding is authoritative.
-4. **MUST NOT auto-apply spec changes**. For spec-fix resolutions, the skill may PROPOSE an edit diff but the maintainer applies it themselves. For AR/OQ insertions, the skill may draft the entry text but the maintainer confirms before the Edit tool actually writes.
-5. **MUST NOT edit historical SpecKit working records** (the hard-and-fast rule above). If the maintainer directs the skill to edit such a file, the skill refuses and proposes a forward-facing alternative. If the finding genuinely cannot be resolved at a forward-facing location, the correct category is **accepted-risk** (recording the historical-record gap as an accepted risk) or **out-of-scope** (pointing at a future feature that will do the work properly).
+4. **MUST NOT auto-apply spec changes**. A spec-fix is applied only after its list was confirmed (technical) or answered (owner decision). For AR/OQ insertions, the skill may draft the entry text but the maintainer confirms before the Edit tool actually writes.
+5. **MUST NOT edit historical SpecKit working records** (the hard-and-fast rule above) unless `editable_paths` lists the file. If the maintainer directs the skill to edit such a file, the skill refuses and proposes a forward-facing alternative. If the finding genuinely cannot be resolved at a forward-facing location, the correct category is **accepted-risk** (recording the historical-record gap as an accepted risk) or **out-of-scope** (pointing at a future feature that will do the work properly).
 6. **Update the findings table** (`status` column) and append the resolution block to §3 Resolutions Log as each finding is categorised.
-7. **After all findings resolved**: update §5 session metadata YAML with final counts per resolution category and `unresolved: 0`. If the maintainer chose to defer some findings, record `unresolved: N` with a note.
+7. **After all findings resolved**: update §5 session metadata YAML with final counts per resolution category and `unresolved: 0`. If the maintainer chose to defer some findings, record `unresolved: N` with a note. Record `owner_decisions` and `technical` counts too.
+   - **Carry the failure cases forward.** Update each case so its *must* matches the resolution that was chosen, and mark the cases of findings that were rejected or accepted as they are "not tested: <reason>" in the Test column. The cases then have two later uses, and neither is a new step: the gate has `/speckit.plan` copy the remaining cases into `plan.md`, where `/speckit.tasks` gives each one a test task; and whoever reviews the finished code checks each case against the code and writes the name of the test that proves it in the Test column. A case with no test and no reason is a review finding.
 8. **For dogfood sessions only**: after all findings resolved, prompt the maintainer to write §4 Validation Decision. Outcome: `proceed-to-codification` / `refine-and-retry` / `abandon`. For `proceed-to-codification`, enforce: at least one meaningful finding (severity ≥ HIGH AND novel adversarial angle) with explicit reason existing tooling couldn't have caught it.
 
 ## 8. Failure-mode handling
@@ -275,7 +302,7 @@ Walk the maintainer through each finding. For each finding in the table (group b
 |---|---|
 | Target spec missing | Fail fast with `ERROR: target spec not found at <path>`. No session created. |
 | Lens catalog missing | Fail fast with the minimal-required-shape error printed in §2.2 above (no external doc references). |
-| Catalog unparseable | Fail fast with `ERROR: .specify/extensions/red-team/red-team-lenses.yml failed to parse: <error>`. |
+| Catalog unparseable | Fail fast with `ERROR: .specify/extensions/red-team/red-team-config.yml failed to parse: <error>`. |
 | Catalog empty (no `lenses` list) | Fail fast with `ERROR: lens catalog has no lenses defined`. |
 | Lens declares an unknown trigger category (typo) | Fail fast at config load — `ERROR: lens '<name>' declares unknown trigger category '<value>'`. An unschedulable lens is a latent gate deadlock. |
 | Catalog leaves ≥1 of the six trigger categories uncovered | Fail fast at config load — `ERROR: lens catalog leaves trigger categories uncovered: <list>`. The mandatory gate can demand any category; an uncovered category is a gate that can never be satisfied. |
@@ -287,6 +314,6 @@ Walk the maintainer through each finding. For each finding in the table (group b
 | Individual adversary agent fails (timeout, parse error, empty response) | Record failure in session metadata with lens name + reason. Continue with other lenses. Flag for re-run via `--lenses`. Do NOT abort the session. |
 | Overwhelming findings (≥25 HIGH+CRITICAL combined after aggregation) | After §6 completes, if the combined count of HIGH and CRITICAL findings meets or exceeds **25**, warn the maintainer the spec may not be ready for red team and offer an abort path. Abort records session state for later resumption. |
 | Spec was updated since prior red team | On session start, check for prior findings report in the feature dir. If present and older than a material-change threshold (heuristic: target spec has new FRs or section count changed), warn the maintainer and ask whether to proceed or abort. |
-| Session interrupted mid-resolution | Report file is saved atomically after every resolution update. On re-invocation with same session ID, offer to resume from last-resolved finding. |
+| Session interrupted mid-resolution | Report file is saved atomically after every resolution update. On the next run for the same spec, if the newest report has `unresolved` above 0, offer to finish it from the lists in §3 instead of starting a new session. |
 
 All fail-fast conditions MUST produce actionable error messages — naming the file, the expected location, and pointing at the README or architecture doc for recovery.

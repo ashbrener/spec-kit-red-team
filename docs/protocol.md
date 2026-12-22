@@ -1,50 +1,35 @@
----
-title: Red Team Protocol — Architecture
-subtitle: PP Platform
-category: System Architecture
-version: v0.1 DRAFT
-classification: Confidential
-last_updated: 2026-04-22
-derived_from: Feature 006 (specs/006-red-team-protocol/), Clarifications Session 2026-04-20, Dogfood Session RT-005-triage-engine-spec-2026-04-21-01
-author: Ash Brener
-ai_model: Claude Opus 4.7 (1M context)
----
+# Red Team Protocol
 
-# Red Team Protocol — Architecture
-
-## Purpose
-
-Canonical cross-repo reference for the Red Team Protocol. The protocol runs adversarial lens reviews against functional specs before `/speckit-plan` locks in architecture, and enforces implementation-drift review at sibling-repo PR time. This document is the single point of truth every consumer (`pp-docs` constitution Principle VIII, `pp-backend` constitutional amendment, `pp-frontend` constitutional amendment, community-published extension) cites.
+The reference for how the `red-team` extension works and why. The README covers installing and running it; this page covers the rules behind it.
 
 ## Contents
 
 1. [Overview](#1-overview)
-2. [Pipeline Position](#2-pipeline-position)
-3. [Trigger Criteria](#3-trigger-criteria)
-4. [Lens Catalog](#4-lens-catalog)
-5. [Resolution Categories](#5-resolution-categories)
-6. [Hard-and-Fast Rule: No Rewriting Historical Records](#6-hard-and-fast-rule-no-rewriting-historical-records)
-7. [Sibling-Repo Drift Obligation](#7-sibling-repo-drift-obligation)
-8. [Cross-Repo Audit Cadence](#8-cross-repo-audit-cadence)
-9. [Distribution & Adoption](#9-distribution--adoption)
-10. [Provenance](#10-provenance)
+2. [Where it runs](#2-where-it-runs)
+3. [Trigger criteria](#3-trigger-criteria)
+4. [Lens catalog](#4-lens-catalog)
+5. [Settling the findings](#5-settling-the-findings)
+6. [Failure cases](#6-failure-cases)
+7. [No rewriting historical records](#7-no-rewriting-historical-records)
+8. [Optional: drift review in the implementing repository](#8-optional-drift-review-in-the-implementing-repository)
+9. [Optional: periodic audit](#9-optional-periodic-audit)
 
 ## 1. Overview
 
-Correctness (`/speckit-clarify`) and consistency (`/speckit-analyze`) are structurally incapable of surfacing certain classes of issue — prompt injection in untrusted LLM inputs, self-approval segregation-of-duties gaps in workflows that are internally consistent, race conditions at configuration-change boundaries, cross-spec drift between cooperating halves of an interface contract, missing audit-chain integrity on "immutable" records. The red team adds an adversarial layer.
+Correctness (`/speckit.clarify`) and consistency (`/speckit.analyze`) checks cannot surface certain classes of issue: prompt injection through untrusted LLM inputs, self-approval gaps in workflows that are internally consistent, race conditions when configuration changes, drift between two halves of an interface contract, and "immutable" records that nothing actually protects. The red team adds an adversarial layer.
 
 ```mermaid
 flowchart TD
-    subgraph clarify ["/speckit-clarify"]
+    subgraph clarify ["/speckit.clarify"]
         A("correctness")
     end
-    subgraph redteam ["/speckit-red-team"]
+    subgraph redteam ["/speckit.red-team.run"]
         B("adversarial — THIS protocol")
     end
-    subgraph plan ["/speckit-plan"]
+    subgraph plan ["/speckit.plan"]
         C("architecture (now hardened)")
     end
-    subgraph analyze ["/speckit-analyze"]
+    subgraph analyze ["/speckit.analyze"]
         D("consistency — cross-artifact")
     end
     A --> B
@@ -52,74 +37,77 @@ flowchart TD
     C --> D
 ```
 
-**Inputs**: a functional spec (either a SpecKit working record `specs/<feature-id>/spec.md` or a graduated canonical `04_Functional_Specs/<Component>_Functional_Spec_v*.md`) + a project-specific lens catalog (`.specify/red-team-lenses.yml` when vendored, `.specify/extensions/red-team/red-team-lenses.yml` when installed as community extension).
+**Inputs**: a functional spec, either a Spec Kit working record (`specs/<feature-id>/spec.md`) or a graduated spec in your own docs tree, plus the project's lens catalog at `.specify/extensions/red-team/red-team-config.yml`.
 
-**Output**: a structured findings report at `specs/<feature-id>/red-team-findings-<YYYY-MM-DD>[-NN].md` with a per-finding resolution log. Findings report is immutable after session close; moved to `99_Archive/red-team/<feature-id>/` when the spec graduates from v0.x DRAFT to v1.0 (per Clarifications Q3, feature 006).
+**Output**: a findings report at `specs/<feature-id>/red-team-findings-<YYYY-MM-DD>[-NN].md` with a resolution recorded for every finding. After the session closes, only the Test column of its failure cases is still filled in. A project that archives finished features can move the report to `99_Archive/red-team/<feature-id>/`; the gate looks there too.
 
-## 2. Pipeline Position
+## 2. Where it runs
 
-The protocol runs AFTER `/speckit-clarify` and BEFORE `/speckit-plan` — the spec is clarified internally, then attacked adversarially, then architecture is locked in against the hardened spec.
+After `/speckit.clarify` and before `/speckit.plan`: the spec is clarified, then attacked, and only then is the architecture settled.
 
 ```mermaid
 flowchart LR
-    S("/speckit-specify")
-    C("/speckit-clarify")
-    R("/speckit-red-team<br>(qualifying specs)")
-    P("/speckit-plan")
-    T("/speckit-tasks")
-    A("/speckit-analyze")
-    I("/speckit-implement")
+    S("/speckit.specify")
+    C("/speckit.clarify")
+    R("/speckit.red-team.run<br>(qualifying specs)")
+    P("/speckit.plan")
+    T("/speckit.tasks")
+    A("/speckit.analyze")
+    I("/speckit.implement")
     S --> C --> R --> P --> T --> A --> I
 ```
 
-Qualifying specs (those matching one or more Trigger Criteria in §3) MUST pass through red team before `/speckit-plan` per **pp-docs constitution Principle VIII** (v1.2.0). Non-qualifying specs MAY invoke the protocol voluntarily.
+A spec that matches one or more trigger criteria must have a findings report before `/speckit.plan`. The mandatory `before_plan` gate (`/speckit.red-team.gate`) enforces this. The commands call the rule "Principle VIII"; if your project's constitution adopts it under another number, the gate works the same. Other specs may be red-teamed voluntarily.
 
-## 3. Trigger Criteria
+## 3. Trigger criteria
 
-A spec qualifies for red team if it touches ANY of the following six categories (OR-combined):
+A spec qualifies if it touches any one of these six categories:
 
 | # | Category | Trigger condition |
 |---|---|---|
 | 1 | `money_path` | Computes, transfers, or represents monetary values (fees, amounts, rates, allocations). |
-| 2 | `regulatory_path` | Process is subject to regulatory requirements (KYC/AML, fund compliance, advisor rules, audit reporting). |
+| 2 | `regulatory_path` | Is subject to regulatory requirements (identity checks, privacy law, audit reporting). |
 | 3 | `ai_llm` | Relies on LLM inference for a correctness-sensitive output (classification, summarisation, scoring, extraction). |
 | 4 | `immutability_audit` | Declares immutability or audit-trail guarantees. |
-| 5 | `multi_party` | Coordinates ≥2 human roles with different authority levels (approval gates, IC roles, partner decisions). |
-| 6 | `contracts` | Defines an upstream/downstream interface contract (API boundary, document handoff, data format). |
+| 5 | `multi_party` | Coordinates two or more human roles with different authority (approvals, sign-offs, overrides). |
+| 6 | `contracts` | Defines an upstream or downstream interface contract (API boundary, document handoff, data format). |
 
-Match is ANY, not ALL. Authoritative source: pp-docs constitution §Red Team Trigger Criteria (v1.2.0+).
+The gate and the run command use the same keyword table, listed in both command files. A project can also declare its criteria in its constitution under `## Red Team Trigger Criteria`.
 
-## 4. Lens Catalog
+## 4. Lens catalog
 
-Each lens is a named adversarial perspective with its own attack brief (`core_questions`), a subset of triggers it applies to (`trigger_match`), and per-lens severity + finding bound weights.
-
-PP v1.0 lens set (9 lenses, defined in `pp-docs/.specify/red-team-lenses.yml`):
+A lens is a named adversarial perspective with its own attack questions (`core_questions`), the triggers it applies to (`trigger_match`), a severity weight and a limit on findings. The shipped `config-template.yml` has four lenses that cover all six categories between them. A fuller catalog might look like this:
 
 | Lens | Adversarial angle | Triggers |
 |---|---|---|
-| Regulatory Adversary | Examiner's perspective — what gets flagged in enforcement? | `regulatory_path`, `money_path` |
-| AI/LLM Adversary | Hallucination, prompt injection, silent failure, stochasticity | `ai_llm` |
+| Regulatory Adversary | Examiner's perspective: what gets flagged in enforcement? | `regulatory_path`, `money_path` |
+| AI/LLM Adversary | Hallucination, prompt injection, silent failure, randomness | `ai_llm` |
 | Immutability Adversary | Mutation paths, retroactive edits, silent overwrites | `immutability_audit` |
-| Money-Math Adversary | Precision, rounding, currency, negative-number edge cases | `money_path` |
-| Race/Concurrency Adversary | Race conditions, double-submits, reorderings | `multi_party`, `contracts` |
-| Trust-Boundary Adversary | Implicitly-trusted inputs, authorisation gaps, privilege escalation | `multi_party`, `contracts` |
-| Configuration-Drift Adversary | Config update mid-processing, stale snapshots, rollforward | `immutability_audit`, `contracts` |
-| Human-Error Adversary | UX traps, misclicks, mis-readings, fatigue errors | `multi_party`, `ai_llm` |
-| Documentation-Drift Adversary | Cross-spec terminology drift, stale references, unsynchronised versions | `contracts`, `regulatory_path` |
+| Money-Math Adversary | Precision, rounding, currency, negative numbers | `money_path` |
+| Race/Concurrency Adversary | Race conditions, double submits, reordering | `multi_party`, `contracts` |
+| Trust-Boundary Adversary | Implicitly trusted inputs, authorisation gaps, privilege escalation | `multi_party`, `contracts` |
+| Configuration-Drift Adversary | Settings changed mid-process, stale snapshots | `immutability_audit`, `contracts` |
+| Human-Error Adversary | Misclicks, misreadings, fatigue | `multi_party`, `ai_llm` |
+| Documentation-Drift Adversary | Terms that differ between specs, stale references | `contracts`, `regulatory_path` |
 
 ### Lens selection
 
-The protocol selects 3–5 lenses whose `trigger_match` intersects the target spec's matched triggers. When more than 5 match:
+The command selects three to five lenses whose `trigger_match` overlaps the spec's matched triggers. When more than five match, it ranks them by overlap, then `severity_weight`, then name, and proposes the top five. `--yes` accepts the proposal; otherwise the maintainer can accept, swap or expand it.
 
-- Rank by overlap count (primary) + `severity_weight` (tie-breaker) + alphabetical (final tie-breaker).
-- Propose the top-5 as default.
-- `--yes` auto-accepts; interactive runs prompt for accept / swap / expand.
+### Who attacks
 
-Detail: `specs/006-red-team-protocol/contracts/skill-interface.md` §4.
+The lenses run as separate agents, in parallel. The agent that wrote or edited the spec does not attack it. The report's `Attacked by` line says whether separate agents or the author did the attacking, and the gate repeats it.
 
-## 5. Resolution Categories
+## 5. Settling the findings
 
-Every finding MUST be categorised into exactly one of:
+Findings are sorted into two lists rather than walked through one by one:
+
+- **Technical findings** have a right answer, and the product behaves as the spec already intends once it is applied. They are confirmed together, as one list.
+- **Owner decisions** are choices only the person responsible for the product can make: who may see or do something, money, what leaves the organisation, legal duties, accepting a CRITICAL or HIGH risk, or what the feature does for its users. They are asked as one short list, each with options and a recommendation.
+
+Anything unclear is an owner decision. A recommendation is never recorded as an answer.
+
+Every finding then gets exactly one category:
 
 ```mermaid
 flowchart TD
@@ -132,96 +120,63 @@ flowchart TD
     F --> OQ
     F --> AR
     F --> OS
-    SF --> SFE("Apply edit to forward-facing canonical spec")
-    OQ --> OQE("Append to target spec's §Open Questions with named owner")
-    AR --> ARE("Append to target spec's §Accepted Risks<br>[regulatory-review] tag → IC confirmation within 30 days")
-    OS --> OSE("Cross-reference the owning spec; no edit here")
+    SF --> SFE("Correct the live spec")
+    OQ --> OQE("Add to the spec's Open Questions<br>with a named owner")
+    AR --> ARE("Add to the spec's Accepted Risks<br>with the reason")
+    OS --> OSE("Point to the spec that owns it;<br>no edit here")
 ```
 
-Authoriser for Accepted Risks: Tech Lead by default. `[regulatory-review]`-tagged ARs require IC retroactive confirmation within 30 days or next IC meeting (whichever sooner) — per Clarifications Q1, feature 006.
+Accepted risks that touch a regulatory duty are tagged `[regulatory-review]`. Who must confirm those, and by when, is for your project's constitution to say.
 
-## 6. Hard-and-Fast Rule: No Rewriting Historical Records
+## 6. Failure cases
 
-**Resolution edits MUST land in forward-facing canonical locations only.**
+Every CRITICAL and HIGH finding lists the concrete ways it can happen, at most five, each as *when* (the exact situation) and *must* (the one right result). They add no step of their own:
+
+- The gate has `/speckit.plan` copy the cases into `plan.md`, and `/speckit.tasks` turns each one into a test task.
+- Whoever reviews the finished code records the test that proves each case.
+- A case with no test and no reason is a review finding.
+
+## 7. No rewriting historical records
+
+**Resolution edits land in live documents only.**
 
 | Path pattern | Category | Editable during resolution? |
 |---|---|---|
-| `04_Functional_Specs/*` | Forward-facing canonical spec | ✅ Yes |
-| `03_Product_Requirements/PRD_*` | Forward-facing canonical spec | ✅ Yes |
-| `02_System_Architecture/*` | Forward-facing canonical spec | ✅ Yes |
-| `01_Business_Overview/*` | Forward-facing canonical spec | ✅ Yes |
-| `.specify/memory/constitution.md` | Forward-facing governance | ✅ Yes |
-| `.specify/templates/*` | Forward-facing tooling config | ✅ Yes |
-| `specs/<feature-id>/spec.md`, `plan.md`, `tasks.md`, `research.md`, `data-model.md`, `contracts/*`, `quickstart.md`, `checklists/*` | **HISTORICAL SpecKit working record** | ❌ **NO — never edit** |
-| `specs/<feature-id>/red-team-findings-*.md` | Session artifact owned by this protocol | ✅ Yes |
-| `99_Archive/*` | Archived historical | ❌ NO — never edit |
+| Your graduated docs tree (for example `04_Functional_Specs/*`, `03_Product_Requirements/PRD_*`, `02_System_Architecture/*`, `01_Business_Overview/*`) | Live document | ✅ Yes |
+| `.specify/memory/constitution.md` | Live governance | ✅ Yes |
+| `.specify/templates/*` | Live tooling config | ✅ Yes |
+| `specs/<feature-id>/spec.md`, `plan.md`, `tasks.md`, `research.md`, `data-model.md`, `contracts/*`, `quickstart.md`, `checklists/*` | Spec Kit working record | ❌ No, unless listed in `editable_paths` |
+| `specs/<feature-id>/red-team-findings-*.md` | This extension's own report | ✅ Yes |
+| `99_Archive/*` | Archive | ❌ Never |
 
-Rationale: SpecKit working records in `specs/<feature-id>/` capture a point-in-time decision state. They are the audit trail of "what was decided at time T." Rewriting them destroys that audit trail.
+Working records in `specs/<feature-id>/` show what was decided at a point in time. Rewriting them destroys that trail.
 
-Enforcement: **feature 006 FR-013a** + the red team skill's §7 pre-edit check. If a finding's natural fix would require editing a historical record, route to (a) forward-facing canonical equivalent, (b) accepted-risk on a forward-facing spec, or (c) out-of-scope cross-reference to a future feature.
+Some projects have no graduated docs tree and keep `specs/<feature-id>/spec.md` as the live spec. They can list it under `editable_paths` in the lens catalog, for example `editable_paths: ["specs/*/spec.md"]`. The default is an empty list.
 
-## 7. Sibling-Repo Drift Obligation
+If a finding's natural fix would mean editing a protected file, use (a) the live equivalent, (b) an accepted risk on a live spec, or (c) an out-of-scope reference to a future feature.
 
-When a sibling repo (`pp-backend`, `pp-frontend`) implements a functional spec from `pp-docs`, it inherits a **drift red team** obligation:
+## 8. Optional: drift review in the implementing repository
 
-- Every PR implementing a functional spec MUST include a "Drift Red Team" section in the PR description. Empty section blocks merge.
-- Every commit implementing a functional spec MUST carry a `[drift-red-team: <path>]` tag in its message, pointing at a findings file in the sibling repo.
-- Drift findings route through the same four resolution categories as docs-level findings (one funnel, not two).
+This section and the next are suggestions. The extension does not enforce them.
 
-Implementation: sibling-repo constitution amendments drafted at `specs/006-red-team-protocol/sibling-amendments/` are applied when implementation begins in that repo. Activation is deferred until the sibling repo has its first PR implementing a pp-docs functional spec.
+When specs live in one repository and the code in another, the code can drift from the spec after the red team. A project can ask that:
 
-## 8. Cross-Repo Audit Cadence
+- a pull request implementing a spec has a short "Drift Red Team" section saying where the code differs from the spec;
+- drift findings use the same four categories as spec findings, so there is one way to settle them.
 
-A periodic audit compares sibling-repo implementation against each functional spec as a safety net on top of the per-PR drift review.
+## 9. Optional: periodic audit
 
-**Hybrid cadence** (per Clarifications Q2, feature 006):
+A project can also compare the finished code with its specs on a schedule. One workable rhythm:
 
 ```mermaid
 flowchart TD
-    A("Quarterly baseline<br>(starts first quarter after<br>first drift-tagged sibling commit)")
-    B("Event trigger<br>(regulatory change / incident /<br>spec major-version bump /<br>any CRITICAL per-PR drift)")
-    C("Threshold trigger<br>(≥3 HIGH-severity drift findings<br>accumulated in prior quarter)")
-    D("Escalation<br>(2 consecutive quarterlies with ≥5 findings<br>→ cadence escalates to monthly<br>until 2 consecutive clean)")
-    E("Audit record<br>99_Archive/cross-repo-audits/")
+    A("Regular baseline<br>for example quarterly")
+    B("After an event<br>regulatory change, incident,<br>major spec change")
+    C("When drift builds up<br>several HIGH findings<br>since the last audit")
+    E("Audit record")
     A --> E
     B --> E
     C --> E
-    D --> A
 ```
 
-Audit ownership: pp-docs (Tech Lead). Findings route through the standard four resolution categories — one funnel.
-
-## 9. Distribution & Adoption
-
-The protocol is distributed through two parallel surfaces:
-
-### A. PP-internal (this project)
-
-- **Skill**: vendored at `pp-docs/.claude/skills/speckit-red-team/SKILL.md`. Identical logic to the public extension; kept in-repo for dogfood parity and so pp-docs is self-contained.
-- **Lens catalog**: `pp-docs/.specify/red-team-lenses.yml` (9 lenses per §4).
-- **Invocation**: `/speckit-red-team <target-spec-path>`.
-
-### B. Community (for other SpecKit projects)
-
-- **Extension repo**: [`ashbrener/spec-kit-red-team`](https://github.com/ashbrener/spec-kit-red-team) — public, MIT-licensed, v1.0.0 released.
-- **Community catalog PR**: [`github/spec-kit#2306`](https://github.com/github/spec-kit/pull/2306) — pending merge, adds the extension to `extensions/catalog.community.json`.
-- **Install** (once catalog PR merges): `specify extension add red-team`
-- **Install (direct URL, available today)**: `specify extension add --from https://github.com/ashbrener/spec-kit-red-team`
-- **Invocation**: `/speckit.red-team.run <target-spec-path>` (extension command namespace).
-
-Behaviour is identical between the two surfaces; only the invocation name and the lens catalog path differ (see Provenance below for the drift-parity history).
-
-## 10. Provenance
-
-| Version | Date | Author | Changes |
-| :------ | :--- | :----- | :------ |
-| v0.1 DRAFT | 2026-04-22 | Ash Brener | Initial publication. Consolidates feature 006 (specs/006-red-team-protocol/) into a canonical cross-repo reference. Reflects: constitutional amendment v1.1.1 → v1.2.0 adding Principle VIII + Red Team Trigger Criteria; dogfood Session RT-005-triage-engine-spec-2026-04-21-01 proceed-to-codification outcome (25 findings, 19 meaningful); community extension `ashbrener/spec-kit-red-team` v1.0.0 release and pending catalog PR github/spec-kit#2306. |
-
-### Referenced by
-
-- `pp-docs/.specify/memory/constitution.md` (Principle VIII)
-- `pp-docs/specs/006-red-team-protocol/sibling-amendments/pp-backend-constitution-amendment.md`
-- `pp-docs/specs/006-red-team-protocol/sibling-amendments/pp-frontend-constitution-amendment.md`
-- `pp-docs/specs/006-red-team-protocol/sibling-amendments/pp-backend-pr-template-draft.md`
-- `pp-docs/specs/006-red-team-protocol/sibling-amendments/pp-frontend-pr-template-draft.md`
-- Community: [spec-kit-red-team/README.md](https://github.com/ashbrener/spec-kit-red-team/blob/main/README.md)
+Choose the interval and thresholds that suit the project.

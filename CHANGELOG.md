@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-22
+
+### Added
+
+- **Failure cases** — every CRITICAL and HIGH finding now lists the concrete ways it can happen (*when*) and the one right result (*must*). The gate has `/speckit.plan` copy them into `plan.md` so that `/speckit.tasks` writes a test task for each, and the reviewer of the finished code records the test that proves it.
+- **Two lists instead of a walk** — findings are sorted into technical ones, confirmed together, and owner decisions, asked as one short list with options and a recommendation. Anything unclear goes to the owner.
+- **`Attacked by`** — the report says whether separate agents or the spec's own author did the attacking, and the gate repeats it.
+- **`editable_paths`** — a project whose live spec is `specs/<feature-id>/spec.md` can allow that file to be corrected. The default is unchanged: working records are never edited.
+- Gate check V5 for reports marked `report_format: 2`. Older reports are not affected.
+
+### Changed
+
+- The report states its `unresolved` count from the first write, so an unfinished report cannot pass the gate.
+- Both lists, and the owner's answers, are written into the report, so an interrupted session can be finished later.
+- If a project has nowhere for fixes to land, the run says so before asking about any finding.
+- `docs/protocol.md` rewritten as a general reference for any project. Drift review and periodic audits are now marked as optional.
+- Tested with Spec Kit 1.5.1. The minimum version is unchanged.
+
+### Fixed
+
+- **The `before_plan` gate was never registered on install** (#3) — the `hooks:` block sat under `provides:`, where Spec Kit does not look. It is now at the top level.
+- **The lens catalog was not created on install** (#3) — Spec Kit only creates and preserves settings files named `*-config.yml`. The catalog is now `red-team-config.yml`; `red-team-lenses.yml` is still read if the new file is absent.
+- README spelled the trigger categories with hyphens in one error message.
+- The README's install commands did not work on current versions of Spec Kit. They now use the release zip.
+
+### Upgrading
+
+- Copy `red-team-lenses.yml` somewhere safe before you reinstall with `--force`: Spec Kit does not preserve a file with that name. Put it back as `red-team-config.yml`.
+
 ## [1.0.3] — 2026-09-01
 
 ### Fixed
@@ -58,8 +87,9 @@ Prior to v1.0.2, enforcement of Principle VIII was hybrid: the constitution decl
 
 Real-world dogfood against a 500-line, 27-FR functional spec in a private project: 5 adversary agents dispatched in parallel returned 25 findings in ~1.5 min wall-clock (well under the 30-min SC-002 target). 19 of 25 findings met the "meaningful finding" bar (severity ≥ HIGH AND represents an adversarial scenario `/speckit.clarify` and `/speckit.analyze` structurally cannot catch). One finding caught a cross-spec identifier-type drift between two halves of the same interface contract that had been introduced by a separate commit 1 hour earlier — a class of issue single-spec tools cannot surface.
 
-[Unreleased]: https://github.com/ashbrener/spec-kit-red-team/compare/v1.0.3...HEAD
-[1.0.3]: https://github.com/ashbrener/spec-kit-red-team/releases/tag/v1.0.3
+[Unreleased]: https://github.com/ashbrener/spec-kit-red-team/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ashbrener/spec-kit-red-team/releases/tag/v1.1.0
+[1.0.3]: https://github.com/ashbrener/spec-kit-red-team/commit/4f749df9066ed0d4d7517034f10964a1903864cb
 [1.0.2]: https://github.com/ashbrener/spec-kit-red-team/releases/tag/v1.0.2
 [1.0.1]: https://github.com/ashbrener/spec-kit-red-team/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ashbrener/spec-kit-red-team/releases/tag/v1.0.0

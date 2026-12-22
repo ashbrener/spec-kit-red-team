@@ -5,7 +5,7 @@
 # every check the gate makes must be cheap, deterministic, and grep-able.
 #
 # What is covered:
-#   1. Findings-report validation (V1-V4) — the reference implementation of
+#   1. Findings-report validation (V1-V5) — the reference implementation of
 #      the deterministic checks documented in commands/red-team-gate.md §5,
 #      exercised against fixture reports (valid canonical, valid field-style,
 #      stub, abandoned-resolution, empty).
@@ -17,6 +17,9 @@
 #      names, per the config-load validation in commands/red-team.md §2.6.
 #   4. Version consistency — extension.yml, README.md, and CHANGELOG.md must
 #      agree on the released version.
+#   5. Manifest shape — hooks and settings file as Spec Kit's installer reads them.
+#   6. No private details — no email addresses, home folder paths, or
+#      confidentiality labels in any published file.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -25,9 +28,9 @@ pass() { printf 'ok   - %s\n' "$1"; }
 fail() { printf 'FAIL - %s\n' "$1"; FAILURES=$((FAILURES + 1)); }
 
 # ---------------------------------------------------------------------------
-# 1. Findings-report validation — reference implementation of gate checks V1-V4
+# 1. Findings-report validation — reference implementation of gate checks V1-V5
 # ---------------------------------------------------------------------------
-# Keep these four rules in lockstep with commands/red-team-gate.md §5.
+# Keep these five rules in lockstep with commands/red-team-gate.md §5.
 validate_report() { # $1 = report path; returns 0 = valid, 1 = invalid
   local f="$1"
   # V1 — session/target identity
@@ -40,6 +43,13 @@ validate_report() { # $1 = report path; returns 0 = valid, 1 = invalid
   grep -qiE '(resolution|disposition|dismissed|unresolved|spec-fix|new-OQ|accepted-risk|out-of-scope)' "$f" || return 1
   # V4 — zero undispositioned (no explicit non-zero unresolved counter)
   grep -qiE 'unresolved[^0-9]{0,3}[1-9]' "$f" && return 1
+  # V5 — reports in format 2 name their attackers, list failure cases and
+  #      declare that nothing is left unresolved
+  if grep -qE '^report_format: 2' "$f"; then
+    grep -qE '\*\*Attacked by\*\*[[:space:]]*:' "$f" || return 1
+    grep -qE '^## 6\. Failure Cases' "$f" || return 1
+    grep -qE '^unresolved: 0' "$f" || return 1
+  fi
   return 0
 }
 
@@ -52,19 +62,36 @@ expect_invalid() {
 
 expect_valid   tests/fixtures/valid-canonical-report.md
 expect_valid   tests/fixtures/valid-field-style-report.md
+expect_valid   tests/fixtures/valid-format-2-report.md
+expect_invalid tests/fixtures/invalid-format-2-no-attackers.md
+expect_invalid tests/fixtures/invalid-format-2-no-cases.md
+expect_invalid tests/fixtures/invalid-format-2-no-unresolved-count.md
 expect_invalid tests/fixtures/invalid-stub-report.md
 expect_invalid tests/fixtures/invalid-unresolved-report.md
 expect_invalid tests/fixtures/invalid-empty-report.md
 
 # The gate document must actually describe each check the reference
 # implementation makes (doc/impl parity).
-for marker in 'V1' 'V2' 'V3' 'V4' 'RT-\[A-Za-z0-9._-\]' 'unresolved\[^0-9\]{0,3}\[1-9\]'; do
+for marker in 'V1' 'V2' 'V3' 'V4' 'V5' 'RT-\[A-Za-z0-9._-\]' 'unresolved\[^0-9\]{0,3}\[1-9\]'; do
   if grep -q -- "$marker" commands/red-team-gate.md; then
     pass "gate doc documents validation marker: $marker"
   else
     fail "gate doc missing validation marker: $marker"
   fi
 done
+
+# /speckit.tasks reads plan.md, not the findings report, so the gate must
+# hand the failure cases to the plan.
+if grep -q '## Failure Cases (tests requested)' commands/red-team-gate.md; then
+  pass "gate hands the failure cases to the plan"
+else
+  fail "gate must hand the failure cases to the plan, or no test task is written for them"
+fi
+if grep -q 'unresolved: <number of findings>' commands/red-team.md; then
+  pass "run command declares the unresolved count from the first write"
+else
+  fail "run command must write the unresolved count at once, or an unfinished report passes the gate"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Trigger keyword-table parity between gate and run commands
@@ -126,6 +153,39 @@ if [ "$ext_version" = "$readme_version" ] && [ "$ext_version" = "$changelog_vers
   pass "version consistent across extension.yml / README.md / CHANGELOG.md ($ext_version)"
 else
   fail "version drift: extension.yml=$ext_version README.md=$readme_version CHANGELOG.md=$changelog_version"
+fi
+
+if grep -q "releases/download/v$ext_version/red-team-v$ext_version.zip" README.md; then
+  pass "README install command points at the current release"
+else
+  fail "README install command does not point at v$ext_version"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Manifest shape — what Spec Kit's installer actually reads
+# ---------------------------------------------------------------------------
+if grep -qE '^hooks:' extension.yml && ! grep -qE '^[[:space:]]+hooks:' extension.yml; then
+  pass "extension.yml declares hooks at the top level"
+else
+  fail "extension.yml must declare hooks at the top level, or the gate is never registered"
+fi
+config_name=$(sed -n '/^  config:/,$p' extension.yml | grep -E '^    - name:' | head -1 | sed 's/.*"\(.*\)".*/\1/')
+case "$config_name" in
+  *-config.yml) pass "settings file name is one Spec Kit creates and preserves ($config_name)" ;;
+  *) fail "settings file must be named *-config.yml, or Spec Kit does not create it: $config_name" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 6. No private details in published files
+# ---------------------------------------------------------------------------
+private=$(grep -rnIE \
+  '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}|/(Users|home)/[A-Za-z0-9._-]+/|^classification:' . \
+  --exclude-dir=.git --exclude=run-tests.sh || true)
+if [ -z "$private" ]; then
+  pass "no email addresses, home folder paths, or confidentiality labels"
+else
+  fail "private details found:"
+  printf '%s\n' "$private" | sed 's/^/       /'
 fi
 
 # ---------------------------------------------------------------------------

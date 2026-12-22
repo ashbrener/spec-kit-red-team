@@ -79,9 +79,9 @@ canonical protocol reference at
 
 5. **Validate the findings report — existence is not enough**.
    A file that merely matches the glob does NOT satisfy the gate. For each
-   candidate file (newest first), run the four deterministic checks below —
+   candidate file (newest first), run the five deterministic checks below —
    plain `grep`-level pattern checks, case-insensitive unless stated, no
-   semantic judgement. The report is **valid** only if all four pass:
+   semantic judgement. The report is **valid** only if all five pass:
 
    | # | Check | Rule |
    |---|---|---|
@@ -89,8 +89,9 @@ canonical protocol reference at
    | V2 | Findings present | File contains at least one severity token: `CRITICAL`, `HIGH`, `MEDIUM`, or `LOW` (uppercase, as the findings schema requires) |
    | V3 | Dispositions present | File contains at least one disposition marker: `resolution`, `disposition`, `dismissed`, `unresolved`, `spec-fix`, `new-OQ`, `accepted-risk`, or `out-of-scope` |
    | V4 | Zero undispositioned | File contains NO explicit non-zero unresolved counter — i.e. no match for `unresolved[^0-9]{0,3}[1-9]` (an `unresolved: 0` declaration passes; `unresolved: 27` fails) |
+   | V5 | Attackers named, cases listed | Only when the file contains `report_format: 2` (written by v1.1.0 or later): it must also contain a `**Attacked by**:` line, a `## 6. Failure Cases` heading and an `unresolved: 0` line. Older reports pass this check. |
 
-   - If **any** candidate passes all four checks, the gate is satisfied by
+   - If **any** candidate passes all five checks, the gate is satisfied by
      that file.
    - If files matched the glob but **none** passed, the gate is NOT
      satisfied. Record, per file, which checks failed — this feeds the
@@ -115,10 +116,28 @@ canonical protocol reference at
      ```
      Red-Team Gate: SATISFIED
      Triggers matched: <comma-separated list>
-     Findings report: <path> (validated: V1-V4 pass)
+     Findings report: <path> (validated: V1-V5 pass)
+     Attacked by: <separate agents | the author | not stated>
+     Failure cases to carry into the plan: <number of FC- rows whose Test column is empty>
      Outcome: PROCEED
      ```
      Return `PROCEED`.
+
+     If that number is not zero, also emit this instruction for the plan
+     being written. `/speckit.tasks` reads `plan.md` but not the findings
+     report, and writes test tasks only when tests are asked for:
+     ```
+     When writing plan.md, add this section and copy every failure case
+     whose Test column is empty:
+
+       ## Failure Cases (tests requested)
+
+       The user requests tests for this feature, written first (TDD). Each
+       case below needs its own test task, placed before the code it tests
+       and naming its case ID.
+
+       | Case | When | Must |
+     ```
 
    - **At least one category matched AND file(s) match the glob BUT none
      passes the §5 validation checks** →
@@ -154,7 +173,6 @@ canonical protocol reference at
 
        1. Run the red team now:
             /speckit.red-team.run specs/<feature-id>/spec.md
-          Community extension — `specify extension add red-team` if not already installed.
 
        2. Explicit opt-out: re-run /speckit.plan with the argument
             --skip-red-team-gate: <reason>
@@ -197,15 +215,15 @@ canonical protocol reference at
   over-broad so that the only false outcome is "run a red team you didn't
   strictly need to," never "skip a red team you did need."
 - Keyword lists above are starting defaults. Projects customising their
-  `red-team-lenses.yml` MAY add their own trigger keywords via the
+  `red-team-config.yml` MAY add their own trigger keywords via the
   `trigger_keywords` block in that file (v1.1 feature). For v1.0.2 the
   gate uses the built-in defaults.
 - The gate runs against the spec file only. It does NOT walk the full
   documentation tree. This keeps runtime in the single-digit-milliseconds
   range — the gate is free, invoked on every `/speckit.plan`.
-- Findings-report validation (step 5) is the same class of check: four
+- Findings-report validation (step 5) is the same class of check: five
   deterministic pattern checks, no file writes, no LLM judgement. The
-  reference implementation of V1-V4 lives in `tests/run-tests.sh` in the
+  reference implementation of V1-V5 lives in `tests/run-tests.sh` in the
   extension repository and is exercised against fixture reports in CI.
 - Argument plumbing: the `before_plan` hook executor emits
   `EXECUTE_COMMAND: {command}` with the command name only. `$ARGUMENTS` is

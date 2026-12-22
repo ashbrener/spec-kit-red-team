@@ -1,6 +1,6 @@
 # Red Team Lens Catalog
 #
-# Copy this file to `.specify/extensions/red-team/red-team-lenses.yml` and
+# Copy this file to `.specify/extensions/red-team/red-team-config.yml` and
 # customise it for your project. The `speckit.red-team.run` command reads this
 # file to decide which adversarial lenses apply to each spec.
 #
@@ -10,6 +10,9 @@
 #   defaults:
 #     finding_bound: 5        # top-N findings per lens
 #     severity_weight: 5      # default weight in tie-breaks
+#   editable_paths: []        # optional. Files the red team may correct although they sit
+#                             # under specs/, e.g. ["specs/*/spec.md"] if that file is your
+#                             # live spec. Empty = working records are never edited.
 #   lenses:
 #     - name: <string>                    # required
 #       description: <string>             # required
@@ -49,6 +52,8 @@ version: "v1"
 defaults:
   finding_bound: 5
   severity_weight: 5
+
+editable_paths: []
 
 lenses:
 
